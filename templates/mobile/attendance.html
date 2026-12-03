@@ -90,6 +90,17 @@
             flex: 1;
             padding: 0 8px;
         }
+        .student-row .id-suffix {
+            font-size: 11px;
+            font-weight: 600;
+            color: #8e8e93;
+            background: #f2f3f5;
+            border-radius: 4px;
+            padding: 2px 6px;
+            margin-left: 8px;
+            flex-shrink: 0;
+            letter-spacing: 0.3px;
+        }
         .status-pill {
             display: flex;
             align-items: center;
@@ -159,6 +170,7 @@
             {% for s in students %}
             <div class="student-row{% if s.is_tuoguan %} tuoguan{% endif %}">
                 <span class="name">{{ s.name }}{% if s.is_tuoguan %}<span class="tuoguan-tag">托管</span>{% endif %}</span>
+                {% if s.id_card %}<span class="id-suffix">{{ s.id_card[-4:] }}</span>{% endif %}
                 <span class="name-pinyin">{{ s.name_pinyin or '' }}</span>
                 {% if s.status == 1 or s.status == '出勤' %}
                 <span class="status-pill status-present">出勤 ✓</span>
