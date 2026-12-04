@@ -2048,7 +2048,7 @@ PY_PINYIN_MAP = {
     '潮': 'chao',
     '炒': 'chao',
     '焣': 'chao',
-    '焯': 'chao',
+    '焯': 'zhuo',
     '煼': 'chao',
     '牊': 'chao',
     '眧': 'chao',
