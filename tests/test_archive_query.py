@@ -381,6 +381,25 @@ class TestDispatchDetailExport:
         assert resp.status_code in (301, 302, 401)
 
 
+@pytest.fixture
+def agency_pool(db_conn):
+    """道里区（学生归县地）与南岗区两个可自动匹配机构，返回 {区划码: 机构id}。"""
+    db_conn.execute("DELETE FROM talent_agency WHERE county_code IN ('230102', '230103')")
+    db_conn.execute(
+        "INSERT INTO talent_agency (agency_no, county_code, county_name, level, "
+        "agency_name, address, phone, matchable, status) VALUES "
+        "('23010201', '230102', '道里区', '县区', '道里区人才服务中心', "
+        "'道里区A街1号', '0451-1111', 1, 1), "
+        "('23010301', '230103', '南岗区', '县区', '南岗区人才服务中心', "
+        "'南岗区B街2号', '0451-2222', 1, 1)")
+    db_conn.commit()
+    ids = {r['county_code']: r['id'] for r in db_conn.execute(
+        "SELECT id, county_code FROM talent_agency WHERE county_code IN ('230102', '230103')")}
+    yield ids
+    db_conn.execute("DELETE FROM talent_agency WHERE county_code IN ('230102', '230103')")
+    db_conn.commit()
+
+
 class TestRedispatchAgency:
     """退档 → 改机构 → 重新派遣 链路测试。
 
@@ -393,24 +412,6 @@ class TestRedispatchAgency:
         _login(client)
         yield
         _logout(client)
-
-    @pytest.fixture
-    def agency_pool(self, db_conn):
-        """准备道里区（学生归县地）与南岗区两个可自动匹配机构，返回 {区划码: 机构id}。"""
-        db_conn.execute("DELETE FROM talent_agency WHERE county_code IN ('230102', '230103')")
-        db_conn.execute(
-            "INSERT INTO talent_agency (agency_no, county_code, county_name, level, "
-            "agency_name, address, phone, matchable, status) VALUES "
-            "('23010201', '230102', '道里区', '县区', '道里区人才服务中心', "
-            "'道里区A街1号', '0451-1111', 1, 1), "
-            "('23010301', '230103', '南岗区', '县区', '南岗区人才服务中心', "
-            "'南岗区B街2号', '0451-2222', 1, 1)")
-        db_conn.commit()
-        ids = {r['county_code']: r['id'] for r in db_conn.execute(
-            "SELECT id, county_code FROM talent_agency WHERE county_code IN ('230102', '230103')")}
-        yield ids
-        db_conn.execute("DELETE FROM talent_agency WHERE county_code IN ('230102', '230103')")
-        db_conn.commit()
 
     @staticmethod
     def _student(client, student_id):
@@ -458,6 +459,64 @@ class TestRedispatchAgency:
         resp = client.post(base + '/agency',
                            json={'agency_id': agency_pool['230102']}, headers=headers)
         assert resp.status_code == 400
+
+
+class TestBatchRegion:
+    """生成批次的归县口径：人工指定到其他县机构的档案随机构归县，批次名不得沿用旧县名。"""
+
+    @pytest.fixture(autouse=True)
+    def _auth(self, client):
+        _login(client)
+        yield
+        _logout(client)
+
+    def test_cross_county_manual_agency_moves_to_its_county_batch(
+            self, client, archive_students, agency_pool, db_conn):
+        headers = {'X-CSRF-Token': CSRF}
+        sid_a = archive_students['lisi']            # 李四：无派遣记录
+        sid_b = archive_students['zhangsanfeng']    # 张三丰：无派遣记录
+
+        # 1. 先按生源县（道里区）生成批次
+        data = client.post('/api/archive/generate',
+                           json={'county_code': '230102', 'student_ids': [sid_a, sid_b]},
+                           headers=headers).get_json()
+        assert data['success'] is True
+        assert len(data['batch_nos']) == 1
+        assert data['batch_nos'][0].startswith('2026-道里区-')
+
+        # 2. 把李四的接收机构改到南岗区
+        did = db_conn.execute(
+            'SELECT id FROM archive_dispatch WHERE student_id = ? AND is_deleted = 0',
+            (sid_a,)).fetchone()['id']
+        assert client.post(f'/api/archive/dispatch/{did}/agency',
+                           json={'agency_id': agency_pool['230103']},
+                           headers=headers).status_code == 200
+
+        # 3. 再次生成：按机构所在县新建批次，而不是继续沿用「道里区」
+        data = client.post('/api/archive/generate',
+                           json={'county_code': '230102', 'student_ids': [sid_a]},
+                           headers=headers).get_json()
+        assert data['success'] is True
+        assert len(data['batch_nos']) == 1
+        assert data['batch_nos'][0].startswith('2026-南岗区-')
+        assert data['moved'] == 1
+        row = db_conn.execute(
+            'SELECT batch_no, county_code, county_name FROM archive_dispatch '
+            'WHERE student_id = ? AND is_deleted = 0', (sid_a,)).fetchone()
+        assert row['batch_no'] == data['batch_nos'][0]
+        assert (row['county_code'], row['county_name']) == ('230103', '南岗区')
+        # 同县的同学仍留在原批次
+        other = db_conn.execute(
+            'SELECT batch_no FROM archive_dispatch WHERE student_id = ? AND is_deleted = 0',
+            (sid_b,)).fetchone()
+        assert other['batch_no'].startswith('2026-道里区-')
+
+        # 4. 已在同县批次中的学生重复生成 → 明确拒绝，不再返回伪造的批次号
+        resp = client.post('/api/archive/generate',
+                           json={'county_code': '230102', 'student_ids': [sid_b]},
+                           headers=headers)
+        assert resp.status_code == 400
+        assert '已在批次' in resp.get_json()['message']
 
 
 class TestMergedTransferExport:

@@ -331,8 +331,15 @@ def api_generate():
                                      data.get('overrides') or {})
     except ValueError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
-    return jsonify({'success': True, **result,
-                    'message': f"批次 {result['batch_no']} 已生成，共 {result['inserted']} 人"})
+    batch_nos = result.get('batch_nos') or [result['batch_no']]
+    if len(batch_nos) == 1:
+        message = f"批次 {batch_nos[0]} 已生成，共 {result['inserted']} 人"
+    else:
+        message = (f"已按接收机构归县生成 {len(batch_nos)} 个批次"
+                   f"（{'、'.join(batch_nos)}），共 {result['inserted']} 人")
+    if result.get('moved'):
+        message += f"，其中 {result['moved']} 人重新归批"
+    return jsonify({'success': True, **result, 'message': message})
 
 
 @bp.route('/admin/archive/export/<path:batch_no>')

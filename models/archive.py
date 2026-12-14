@@ -772,8 +772,26 @@ def _next_batch_no(conn, graduate_year, county_name):
     return f'{prefix}{max_seq + 1:02d}'
 
 
+def _target_region(conn, row):
+    """批次归县：默认生源县；人工指定到其他县的机构时，档案随接收机构归县。"""
+    code, name = row['group_code'], row['group_name']
+    agency = row.get('matched_agency') or {}
+    if row.get('match_status') != MATCH_MANUAL or not agency.get('id'):
+        return code, name
+    agency_row = conn.execute(
+        'SELECT county_code, county_name FROM talent_agency WHERE id = ?',
+        (agency['id'],)).fetchone()
+    if not agency_row or not agency_row['county_code']:
+        return code, name
+    return agency_row['county_code'], agency_row['county_name'] or name
+
+
 def create_batch(group_code, student_ids, operator, overrides=None):
-    """按县生成一批派遣记录（默认待派遣），返回批次号与统计。"""
+    """按县生成一批派遣记录（默认待派遣），返回批次号与统计。
+
+    批次号按「接收机构所在县」命名：正常学生归生源县；人工指定到其他县机构的，
+    档案随机构归县并迁入该县批次，避免批次名与实际寄往机构不一致。
+    """
     overrides = overrides or {}
     targets = set(int(x) for x in student_ids)
     rows = [r for r in load_graduates() if r['group_code'] == group_code and r['id'] in targets]
@@ -786,78 +804,109 @@ def create_batch(group_code, student_ids, operator, overrides=None):
 
     settings = get_all_settings()
     graduate_year = graduate_year_of(rows[0].get('grade'))
-    county_name = rows[0]['group_name']
 
     conn = get_db()
     try:
         conn.execute('BEGIN IMMEDIATE')
-        batch_no = _next_batch_no(conn, graduate_year, county_name)
-        inserted = 0
-        skipped = []
+        groups = {}
         for row in rows:
-            if row.get('hold'):
-                skipped.append(f"{row['name']}：已标记无法派遣，跳过")
-                continue
-            if row['dispatch_status'] in (STATUS_SENT, STATUS_STUDY):
-                skipped.append(f"{row['name']}：已派遣/升学，跳过")
-                continue
-            if not row['matched_agency']:
-                skipped.append(f"{row['name']}：未匹配到机构，跳过")
-                continue
-            existing = conn.execute(
-                'SELECT id FROM archive_dispatch WHERE student_id = ? AND is_deleted = 0',
-                (row['id'],)
-            ).fetchone()
-            if existing:
-                skipped.append(f"{row['name']}：已存在派遣记录，跳过")
-                continue
+            code, name = _target_region(conn, row)
+            groups.setdefault(code, {'name': name, 'rows': []})['rows'].append(row)
 
-            agency = row['matched_agency']
-            cfg = settings.get(row.get('school') or 1, {})
-            school_name = overrides.get('school_name') or cfg.get('school_name', '')
-            handler = overrides.get('handler') or cfg.get('handler', '')
-            handler_phone = overrides.get('handler_phone') or cfg.get('handler_phone', '')
-            receipt_address = cfg.get('receipt_address', '')
-            receipt_postal = cfg.get('receipt_postal', '')
+        inserted = 0
+        moved = 0
+        batch_nos = []
+        skipped = []
+        first_county = None
+        for code, group in groups.items():
+            batch_no = _next_batch_no(conn, graduate_year, group['name'])
+            count = 0
+            for row in group['rows']:
+                if row.get('hold'):
+                    skipped.append(f"{row['name']}：已标记无法派遣，跳过")
+                    continue
+                existing = conn.execute(
+                    'SELECT id, dispatch_status, batch_no, county_code FROM archive_dispatch '
+                    'WHERE student_id = ? AND is_deleted = 0', (row['id'],)
+                ).fetchone()
+                if existing:
+                    if existing['dispatch_status'] in (STATUS_SENT, STATUS_STUDY, STATUS_INVALID):
+                        skipped.append(f"{row['name']}：{existing['dispatch_status']}，跳过")
+                        continue
+                    if (existing['county_code'] == code
+                            and (existing['batch_no'] or '').strip()):
+                        skipped.append(
+                            f"{row['name']}：已在批次 {existing['batch_no']} 中，跳过")
+                        continue
+                    # 无批次号（如取消升学）或改机构跨县 → 迁入本批次
+                    conn.execute(
+                        'UPDATE archive_dispatch SET batch_no = ?, county_code = ?, county_name = ?, '
+                        'updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                        (batch_no, code, group['name'], existing['id'])
+                    )
+                    moved += 1
+                    count += 1
+                    continue
+                if not row['matched_agency']:
+                    skipped.append(f"{row['name']}：未匹配到机构，跳过")
+                    continue
 
-            conn.execute(
-                '''INSERT INTO archive_dispatch (
-                    batch_no, dispatch_no, student_id, student_no, id_card, student_name,
-                    graduate_year, school, grade, admin_class, county_code, county_name,
-                    origin_place, student_phone, parent_phone,
-                    match_level, match_status, match_reason,
-                    agency_id, agency_no, agency_name, agency_address, agency_phone,
-                    school_name, handler, handler_phone, receipt_address, receipt_postal,
-                    dispatch_status, operator
-                ) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                (batch_no, row['id'], row.get('student_no') or '', row.get('id_card') or '',
-                 row.get('name') or '', graduate_year, row.get('school'), row.get('grade') or '',
-                 row.get('admin_class') or '', row['group_code'], row['group_name'],
-                 row['origin_place'], row.get('student_phone') or '', row.get('parent_phone') or '',
-                 row['match_level'], row['match_status'], row['match_reason'],
-                 agency.get('id'), agency.get('agency_no') or '', agency.get('agency_name') or '',
-                 agency.get('address') or '', agency.get('phone') or '',
-                 school_name, handler, handler_phone, receipt_address, receipt_postal,
-                 STATUS_PENDING, operator)
-            )
-            inserted += 1
-        # 生成批次即预填转递日期（打印转递单时即需显示日期）；
-        # 后续标记「已派遣」时会被实际派遣日期覆盖
-        if inserted:
+                agency = row['matched_agency']
+                cfg = settings.get(row.get('school') or 1, {})
+                school_name = overrides.get('school_name') or cfg.get('school_name', '')
+                handler = overrides.get('handler') or cfg.get('handler', '')
+                handler_phone = overrides.get('handler_phone') or cfg.get('handler_phone', '')
+                receipt_address = cfg.get('receipt_address', '')
+                receipt_postal = cfg.get('receipt_postal', '')
+
+                conn.execute(
+                    '''INSERT INTO archive_dispatch (
+                        batch_no, dispatch_no, student_id, student_no, id_card, student_name,
+                        graduate_year, school, grade, admin_class, county_code, county_name,
+                        origin_place, student_phone, parent_phone,
+                        match_level, match_status, match_reason,
+                        agency_id, agency_no, agency_name, agency_address, agency_phone,
+                        school_name, handler, handler_phone, receipt_address, receipt_postal,
+                        dispatch_status, operator
+                    ) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (batch_no, row['id'], row.get('student_no') or '', row.get('id_card') or '',
+                     row.get('name') or '', graduate_year, row.get('school'), row.get('grade') or '',
+                     row.get('admin_class') or '', code, group['name'],
+                     row['origin_place'], row.get('student_phone') or '', row.get('parent_phone') or '',
+                     row['match_level'], row['match_status'], row['match_reason'],
+                     agency.get('id'), agency.get('agency_no') or '', agency.get('agency_name') or '',
+                     agency.get('address') or '', agency.get('phone') or '',
+                     school_name, handler, handler_phone, receipt_address, receipt_postal,
+                     STATUS_PENDING, operator)
+                )
+                count += 1
+            if not count:
+                continue
+            batch_nos.append(batch_no)
+            if first_county is None:
+                first_county = group['name']
+            inserted += count
+            # 生成批次即预填转递日期（打印转递单时即需显示日期）；
+            # 后续标记「已派遣」时会被实际派遣日期覆盖
             conn.execute(
                 "UPDATE archive_dispatch SET dispatch_date = ? "
                 "WHERE batch_no = ? AND is_deleted = 0 "
                 "AND (dispatch_date IS NULL OR dispatch_date = '')",
                 (datetime.now().strftime('%Y-%m-%d'), batch_no)
             )
+        if not inserted:
+            conn.rollback()
+            detail = '；'.join(skipped[:3]) or '所选学生均已处理'
+            raise ValueError(f'没有可生成批次的学生：{detail}')
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
-    return {'batch_no': batch_no, 'inserted': inserted, 'skipped': skipped,
-            'county_name': county_name, 'graduate_year': graduate_year}
+    return {'batch_no': batch_nos[0], 'batch_nos': batch_nos, 'inserted': inserted,
+            'moved': moved, 'skipped': skipped, 'county_name': first_county,
+            'graduate_year': graduate_year}
 
 
 def list_batches(school=None, grade=None):

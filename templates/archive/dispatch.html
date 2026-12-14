@@ -1192,7 +1192,8 @@
         }
         var item = state.counties.filter(function(c) { return c.county_code === state.county; })[0];
         var name = item ? item.county_name : '';
-        showConfirm('确认为「' + name + '」的 ' + state.selected.size + ' 名学生生成派遣批次？', 'warn')
+        showConfirm('确认为「' + name + '」的 ' + state.selected.size +
+            ' 名学生生成派遣批次？（人工指定到其他县机构的，按机构所在县单独成批）', 'warn')
             .then(function(ok) {
                 if (!ok) return;
                 var modal = showLoading();
