@@ -724,8 +724,12 @@ def search_dispatches(keyword='', grade=None, school=None, limit=500):
             'address': row.get('address') or '',
             'student_phone': row.get('student_phone') or '',
             'parent_phone': row.get('parent_phone') or '',
-            'county_code': row.get('dispatch_county_code') or code,
-            'county_name': row.get('dispatch_county_name') or name or '未匹配区划',
+            # 县级归属一律取生源县：全局检索的「定位」要按生源县找到左侧区县卡片；
+            # 改机构跨县后派遣记录里的县是接收机构所在县，单独以 dispatch_county_* 返回
+            'county_code': code,
+            'county_name': name or '未匹配区划',
+            'dispatch_county_code': row.get('dispatch_county_code') or '',
+            'dispatch_county_name': row.get('dispatch_county_name') or '',
             'origin_place': _origin_place(row),
             'graduate_year': row.get('graduate_year') or graduate_year_of(row.get('grade')),
             'dispatch_id': row.get('dispatch_id'),

@@ -518,6 +518,32 @@ class TestBatchRegion:
         assert resp.status_code == 400
         assert '已在批次' in resp.get_json()['message']
 
+    def test_search_locate_still_points_to_origin_county(
+            self, client, archive_students, agency_pool, db_conn):
+        """改机构跨县重新归批后，检索仍返回生源县，否则「定位」找不到左侧区县卡片。"""
+        headers = {'X-CSRF-Token': CSRF}
+        sid = archive_students['lisi']
+        name = db_conn.execute('SELECT name FROM students WHERE id = ?', (sid,)).fetchone()['name']
+
+        client.post('/api/archive/generate',
+                    json={'county_code': '230102', 'student_ids': [sid]}, headers=headers)
+        did = db_conn.execute(
+            'SELECT id FROM archive_dispatch WHERE student_id = ? AND is_deleted = 0',
+            (sid,)).fetchone()['id']
+        client.post(f'/api/archive/dispatch/{did}/agency',
+                    json={'agency_id': agency_pool['230103']}, headers=headers)
+        data = client.post('/api/archive/generate',
+                           json={'county_code': '230102', 'student_ids': [sid]},
+                           headers=headers).get_json()
+        assert data['batch_nos'][0].startswith('2026-南岗区-')
+
+        item = client.get(f'/api/archive/search?keyword={name}').get_json()['students'][0]
+        assert (item['county_code'], item['county_name']) == ('230102', '道里区')
+        assert item['dispatch_county_name'] == '南岗区'
+        # 定位时按生源县拉列表，该生必须在其中
+        rows = client.get('/api/archive/students?grade=2023级&county=230102').get_json()['students']
+        assert sid in [s['id'] for s in rows]
+
 
 class TestMergedTransferExport:
     """多区县批次合并导出转递单 + 已导出标记测试。"""
