@@ -381,6 +381,85 @@ class TestDispatchDetailExport:
         assert resp.status_code in (301, 302, 401)
 
 
+class TestRedispatchAgency:
+    """退档 → 改机构 → 重新派遣 链路测试。
+
+    重点：改机构后派遣页列表必须显示改后的机构（而非按区划重新自动匹配的结果），
+    否则界面显示与转递单打印内容不一致，容易寄错。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _auth(self, client):
+        _login(client)
+        yield
+        _logout(client)
+
+    @pytest.fixture
+    def agency_pool(self, db_conn):
+        """准备道里区（学生归县地）与南岗区两个可自动匹配机构，返回 {区划码: 机构id}。"""
+        db_conn.execute("DELETE FROM talent_agency WHERE county_code IN ('230102', '230103')")
+        db_conn.execute(
+            "INSERT INTO talent_agency (agency_no, county_code, county_name, level, "
+            "agency_name, address, phone, matchable, status) VALUES "
+            "('23010201', '230102', '道里区', '县区', '道里区人才服务中心', "
+            "'道里区A街1号', '0451-1111', 1, 1), "
+            "('23010301', '230103', '南岗区', '县区', '南岗区人才服务中心', "
+            "'南岗区B街2号', '0451-2222', 1, 1)")
+        db_conn.commit()
+        ids = {r['county_code']: r['id'] for r in db_conn.execute(
+            "SELECT id, county_code FROM talent_agency WHERE county_code IN ('230102', '230103')")}
+        yield ids
+        db_conn.execute("DELETE FROM talent_agency WHERE county_code IN ('230102', '230103')")
+        db_conn.commit()
+
+    @staticmethod
+    def _student(client, student_id):
+        data = client.get('/api/archive/students?grade=2023级&county=230102').get_json()
+        return [s for s in data['students'] if s['id'] == student_id][0]
+
+    def test_reassign_agency_after_return_then_redispatch(
+            self, client, app, archive_students, agency_pool, db_conn):
+        headers = {'X-CSRF-Token': CSRF}
+        sid = archive_students['zhangsan']
+        did = db_conn.execute(
+            'SELECT id FROM archive_dispatch WHERE student_id = ? AND is_deleted = 0',
+            (sid,)).fetchone()['id']
+        base = f'/api/archive/dispatch/{did}'
+
+        # 1. 退档
+        resp = client.post(base + '/status', json={'action': 'returned'}, headers=headers)
+        assert resp.get_json()['success'] is True
+        assert self._student(client, sid)['dispatch_status'] == '已退回'
+
+        # 2. 改机构：道里区 → 南岗区，列表须立即反映（不能被自动匹配覆盖）
+        resp = client.post(base + '/agency',
+                           json={'agency_id': agency_pool['230103']}, headers=headers)
+        assert resp.status_code == 200
+        row = self._student(client, sid)
+        assert row['agency_name'] == '南岗区人才服务中心'
+        assert row['match_status'] == '人工指定'
+        assert row['dispatch_status'] == '已退回'
+
+        # 3. 重派
+        resp = client.post(base + '/status', json={'action': 'sent'}, headers=headers)
+        assert resp.get_json()['success'] is True
+        row = self._student(client, sid)
+        assert row['dispatch_status'] == '已派遣'
+        assert row['dispatch_date']
+        assert row['agency_name'] == '南岗区人才服务中心'
+
+        # 4. 重派转递单取新机构
+        with app.app_context():
+            from models import archive as archive_models
+            rows = archive_models.build_export_rows(row['batch_no'], redispatch_only=True)
+        assert [r['agency_name'] for r in rows] == ['南岗区人才服务中心']
+
+        # 5. 已派遣记录不可再改机构
+        resp = client.post(base + '/agency',
+                           json={'agency_id': agency_pool['230102']}, headers=headers)
+        assert resp.status_code == 400
+
+
 class TestMergedTransferExport:
     """多区县批次合并导出转递单 + 已导出标记测试。"""
 

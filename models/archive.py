@@ -470,7 +470,9 @@ def load_graduates(grade=None, school=None):
                s.district_city_code, s.district_city_name,
                s.district_county_code, s.district_county_name,
                d.id AS dispatch_id, d.dispatch_status, d.batch_no, d.dispatch_date,
-               d.agency_name, d.agency_address, d.agency_phone
+               d.agency_id, d.agency_no, d.agency_name, d.agency_address, d.agency_phone,
+               d.match_level AS dispatch_match_level, d.match_status AS dispatch_match_status,
+               d.match_reason AS dispatch_match_reason
         FROM students s
         LEFT JOIN archive_dispatch d ON d.student_id = s.id AND d.is_deleted = 0
         WHERE s.is_deleted = 0 AND s.registration_status = '毕业'
@@ -498,6 +500,19 @@ def load_graduates(grade=None, school=None):
         row['match_status'] = match['status']
         row['match_reason'] = match['reason']
         row['matched_agency'] = match['agency']
+        # 已有派遣记录时以记录快照为准（「改机构」后列表/统计须与转递单一致）；
+        # 无记录时才用自动匹配结果作为「生成批次前」的预览
+        if row.get('dispatch_id') and (row.get('agency_id') or (row.get('agency_name') or '').strip()):
+            row['match_level'] = row.get('dispatch_match_level') or row['match_level']
+            row['match_status'] = row.get('dispatch_match_status') or row['match_status']
+            row['match_reason'] = row.get('dispatch_match_reason') or ''
+            row['matched_agency'] = {
+                'id': row.get('agency_id'),
+                'agency_no': row.get('agency_no') or '',
+                'agency_name': row.get('agency_name') or '',
+                'address': row.get('agency_address') or '',
+                'phone': row.get('agency_phone') or '',
+            }
         row['dispatch_status'] = row.get('dispatch_status') or ''
         row['hold'] = hold_map.get(row['id'])
     return rows
