@@ -414,22 +414,40 @@ def clear_all_students():
     conn.close()
     return count
 
-def get_deleted_students():
-    """获取已删除学生。"""
+def _deleted_time_sql(alias='s'):
+    """删除时间 SQL 表达式：优先取 update_logs 中 is_deleted→1 的时间（本地时间），
+    无日志时回退到 students.updated_at（UTC 转本地时间）。"""
+    return f'''COALESCE(
+        (SELECT ul.created_at FROM update_logs ul
+         WHERE ul.student_id = {alias}.id AND ul.field_name = 'is_deleted'
+           AND ul.new_value = '1'
+         ORDER BY ul.created_at DESC LIMIT 1),
+        datetime({alias}.updated_at, 'localtime')
+    )'''
+
+
+def get_deleted_students(year=None):
+    """获取已删除学生。 参数: year（按删除时间年份筛选，None 表示全部年份）"""
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('''
-        SELECT s.*
+    where_clauses = ['s.is_deleted = 1']
+    params = []
+    if year is not None:
+        where_clauses.append(f'substr({_deleted_time_sql("s")}, 1, 4) = ?')
+        params.append(str(year))
+    sql = f'''
+        SELECT s.*, {_deleted_time_sql('s')} AS delete_time
         FROM students s
-        WHERE s.is_deleted = 1
+        WHERE {' AND '.join(where_clauses)}
         ORDER BY s.updated_at DESC
-    ''')
+    '''
+    cursor.execute(sql, params)
     rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
     school_names = get_school_type_map()
     for r in rows:
         r['school_name'] = school_names.get(r.get('school'), '')
-        r['updated_at'] = to_local_time(r.get('updated_at'))
+        r['updated_at'] = r.pop('delete_time', None) or to_local_time(r.get('updated_at'))
     return rows
 
 def get_deleted_student_count():
@@ -464,38 +482,47 @@ def permanently_delete_student(student_id):
     conn.close()
     return affected
 
-def restore_all_deleted_students():
-    """恢复全部「注册前退学」已删除学生（非正式学籍，从回收站还原）。"""
+def restore_all_deleted_students(year=None):
+    """恢复全部「注册前退学」已删除学生（非正式学籍，从回收站还原）。
+    参数: year（按删除时间年份筛选，None 表示全部年份）"""
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('''
+    where = ("is_deleted = 1 AND (registration_status IS NULL OR registration_status != '正式学籍')")
+    params = []
+    if year is not None:
+        where += f" AND substr({_deleted_time_sql('students')}, 1, 4) = ?"
+        params.append(str(year))
+    cursor.execute(f'''
         UPDATE students SET is_deleted = 0, updated_at = CURRENT_TIMESTAMP
-        WHERE is_deleted = 1
-          AND (registration_status IS NULL OR registration_status != '正式学籍')
-    ''')
+        WHERE {where}
+    ''', params)
     affected = cursor.rowcount
     conn.commit()
     update_sync_timestamp()
     conn.close()
     return affected
 
-def permanently_delete_all_deleted_students():
-    """永久删除全部「注册前退学」已删除学生（非正式学籍，物理删除，不可恢复）。"""
+def permanently_delete_all_deleted_students(year=None):
+    """永久删除全部「注册前退学」已删除学生（非正式学籍，物理删除，不可恢复）。
+    参数: year（按删除时间年份筛选，None 表示全部年份）"""
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('''
+    where = ("is_deleted = 1 AND (registration_status IS NULL OR registration_status != '正式学籍')")
+    params = []
+    if year is not None:
+        where += f" AND substr({_deleted_time_sql('students')}, 1, 4) = ?"
+        params.append(str(year))
+    cursor.execute(f'''
         DELETE FROM attendance_records
         WHERE id_card IN (
             SELECT id_card FROM students
-            WHERE is_deleted = 1
-              AND (registration_status IS NULL OR registration_status != '正式学籍')
+            WHERE {where}
         )
-    ''')
-    cursor.execute('''
+    ''', params)
+    cursor.execute(f'''
         DELETE FROM students
-        WHERE is_deleted = 1
-          AND (registration_status IS NULL OR registration_status != '正式学籍')
-    ''')
+        WHERE {where}
+    ''', params)
     affected = cursor.rowcount
     conn.commit()
     update_sync_timestamp()

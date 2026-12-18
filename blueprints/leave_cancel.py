@@ -13,8 +13,9 @@ def api_trash_students():
     auth_error = _require_admin_json()
     if auth_error:
         return auth_error
-    students = models.get_deleted_students()
-    return jsonify({'students': students, 'count': len(students)})
+    year = auth._get_current_enrollment_year()
+    students = models.get_deleted_students(year=year)
+    return jsonify({'students': students, 'count': len(students), 'year': year})
 
 @bp.route('/api/admin/trash/restore/<int:student_id>', methods=['POST'])
 def api_trash_restore(student_id):
@@ -44,8 +45,10 @@ def api_trash_restore_all():
     auth_error = _require_admin_json()
     if auth_error:
         return auth_error
-    count = models.restore_all_deleted_students()
-    return jsonify({'success': True, 'message': f'已恢复 {count} 名学生', 'count': count})
+    year = auth._get_current_enrollment_year()
+    count = models.restore_all_deleted_students(year=year)
+    scope = f'（{year}年）' if year else ''
+    return jsonify({'success': True, 'message': f'已恢复 {count} 名学生{scope}', 'count': count})
 
 @bp.route('/api/admin/trash/delete-all', methods=['POST'])
 def api_trash_delete_all():
@@ -53,8 +56,10 @@ def api_trash_delete_all():
     auth_error = _require_admin_json()
     if auth_error:
         return auth_error
-    count = models.permanently_delete_all_deleted_students()
-    return jsonify({'success': True, 'message': f'已永久删除 {count} 名学生', 'count': count})
+    year = auth._get_current_enrollment_year()
+    count = models.permanently_delete_all_deleted_students(year=year)
+    scope = f'（{year}年）' if year else ''
+    return jsonify({'success': True, 'message': f'已永久删除 {count} 名学生{scope}', 'count': count})
 
 @bp.route('/admin/leave-cancel', methods=['GET', 'POST'])
 @auth.admin_required

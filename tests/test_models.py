@@ -11,6 +11,7 @@ from models.students import (
     create_student, get_student_by_id_card, get_student_by_student_no,
     get_students, update_student, soft_delete_student,
     get_deleted_students, restore_student, _build_student_where_clause,
+    restore_all_deleted_students,
 )
 from models.dicts import add_dict, get_dicts, get_all_grades, get_enrollment_years
 
@@ -109,6 +110,32 @@ class TestStudentCRUD:
         restored = get_student_by_id_card('110101199003073456')
         assert restored is not None
         assert restored['name'] == '张三'
+
+    def test_get_deleted_students_filter_by_year(self, app, db_conn):
+        """回收站列表按删除时间年份筛选。"""
+        create_student(dict(self._test_student, registration_status='未注册'))
+        student = get_student_by_id_card('110101199003073456')
+        soft_delete_student(student['id'], 'test_admin')
+        # 将删除日志时间改为 2025 年
+        db_conn.execute(
+            "UPDATE update_logs SET created_at = '2025-05-01 10:00:00' "
+            "WHERE student_id = ? AND field_name = 'is_deleted' AND new_value = '1'",
+            (student['id'],),
+        )
+        db_conn.commit()
+
+        assert any(s['id'] == student['id'] for s in get_deleted_students())
+        rows_2025 = get_deleted_students(year=2025)
+        assert any(s['id'] == student['id'] for s in rows_2025)
+        assert all(s['id'] != student['id'] for s in get_deleted_students(year=2026))
+        # 展示的删除时间取删除日志时间
+        row = [s for s in rows_2025 if s['id'] == student['id']][0]
+        assert row['updated_at'][:10] == '2025-05-01'
+        # 批量恢复同样按年份限定
+        assert restore_all_deleted_students(year=2026) == 0
+        assert any(s['id'] == student['id'] for s in get_deleted_students(year=2025))
+        assert restore_all_deleted_students(year=2025) == 1
+        assert get_student_by_id_card('110101199003073456') is not None
 
 
 class TestStudentQuery:

@@ -428,6 +428,7 @@ function loadTrashStudents() {
         .then(function(data) {
             var tbody = document.getElementById('trashTableBody');
             var allStudents = data.students || [];
+            window._trashYear = data.year || null;
             var filteredStudents = allStudents.filter(function(s) {
                 return s.registration_status !== '正式学籍';
             });
@@ -444,8 +445,9 @@ function loadTrashStudents() {
                 filterBadge.style.display = 'none';
             }
 
+            var yearScope = window._trashYear ? (window._trashYear + '年删除') : '全部年份删除';
             document.getElementById('trashCount').textContent =
-                '共 ' + filteredCount + ' 条软删除记录' +
+                '共 ' + filteredCount + ' 条软删除记录（' + yearScope + '）' +
                 (excludedCount > 0 ? '（已过滤 ' + excludedCount + ' 名正式学籍学生）' : '');
             document.getElementById('trashRestoreAllBtn').disabled = filteredCount === 0;
             document.getElementById('trashDeleteAllBtn').disabled = filteredCount === 0;
@@ -549,7 +551,8 @@ function trashDelete(id, btn) {
 }
 
 function trashRestoreAll() {
-    if (!confirm('确定恢复全部注册前退学学生？')) return;
+    var scope = window._trashYear ? (window._trashYear + '年删除的') : '全部';
+    if (!confirm('确定恢复全部' + scope + '注册前退学学生？')) return;
     var btn = document.getElementById('trashRestoreAllBtn');
     var origHTML = btn.innerHTML;
     btn.disabled = true;
@@ -576,7 +579,8 @@ function trashRestoreAll() {
 }
 
 function trashDeleteAll() {
-    if (!confirm('确定永久删除全部注册前退学学生及其出勤记录？此操作不可恢复！')) return;
+    var scope = window._trashYear ? (window._trashYear + '年删除的') : '全部';
+    if (!confirm('确定永久删除全部' + scope + '注册前退学学生及其出勤记录？此操作不可恢复！')) return;
     var btn = document.getElementById('trashDeleteAllBtn');
     var origHTML = btn.innerHTML;
     btn.disabled = true;

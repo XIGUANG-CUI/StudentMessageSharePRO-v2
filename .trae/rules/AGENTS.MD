@@ -523,11 +523,11 @@ StudentMessageSharePRO-v2/
 
 | 路由 | 方法 | 鉴权 | 说明 | 前端交互 |
 |---|---|---|---|---|
-| `/api/admin/trash/students` | GET | 🛡️JSON | 回收站列表 | fetch → 弹窗列表 |
+| `/api/admin/trash/students` | GET | 🛡️JSON | 回收站列表（按全局年份筛选：删除时间年份 = session `enrollment_year`，全部年份时不限） | fetch → 弹窗列表 |
 | `/api/admin/trash/restore/<id>` | POST | 🛡️JSON | 恢复单个（`is_deleted=0`） | showConfirm → fetch POST |
 | `/api/admin/trash/delete/<id>` | POST | 🛡️JSON | 永久删除（`DELETE FROM students`） | showConfirm → fetch POST |
-| `/api/admin/trash/restore-all` | POST | 🛡️JSON | 全部恢复 | showConfirm → fetch POST |
-| `/api/admin/trash/delete-all` | POST | 🛡️JSON | 全部永久删除 | showConfirm → fetch POST |
+| `/api/admin/trash/restore-all` | POST | 🛡️JSON | 全部恢复（受全局年份筛选限定） | showConfirm → fetch POST |
+| `/api/admin/trash/delete-all` | POST | 🛡️JSON | 全部永久删除（受全局年份筛选限定） | showConfirm → fetch POST |
 
 ### API 路由 — 毕业管理 ⭐新增
 
